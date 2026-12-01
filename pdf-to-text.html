@@ -151,8 +151,9 @@ const E={passport:{i:'🪪',n:'Passport Photo Maker',d:'Photo ko passport size m
  qr:{i:'▦',n:'QR Code Generator',d:'Link ya text se QR code banao, rang ke saath.',run:qrTool},
  bgrm:{i:'🪄',n:'Background Remover',d:'Image ka background hatao (rang ke hisab se) aur brush se saaf karo. PNG transparent milegi.',run:bgRemover},
  clip:{i:'✂️',n:'Image Clipper',d:'Crop, rotate, flip, ya circle shape mein kaato.',run:imgClipper},
- vclip:{i:'🎬',n:'Video Clipper',d:'Video ka koi bhi hissa kaat kar alag clip banao.',run:vidClipper}};
-const CATS=[['🪄 Editors',['sign','scanpro','bgrm','clip','vclip','vcomp','qr']],['📄 PDF',['scan','annot','pdftext','img2pdf','merge','split','rotate','pnum','protect','unlock','docx2pdf','pdf2img','compress']],['🎧 Audio',['acomp','aconv']],['🖼 Image',['passport','heic','imgc','imgrs','gif']],['🔁 Converters',['tconv','unit']],['🔍 SEO',['meta','slug','wc','sitemap','robots','schema']]];
+ vclip:{i:'🎬',n:'Video Clipper',d:'Video ka koi bhi hissa kaat kar alag clip banao.',run:vidClipper},
+ denoise:{i:'🔇',n:'Audio Noise Reducer',d:'Voice recording se background noise (pankha, AC, hiss) kam karo. File browser se bahar nahi jati.',run:noiseTool}};
+const CATS=[['🪄 Editors',['sign','scanpro','bgrm','clip','vclip','vcomp','qr']],['📄 PDF',['scan','annot','pdftext','img2pdf','merge','split','rotate','pnum','protect','unlock','docx2pdf','pdf2img','compress']],['🎧 Audio',['acomp','aconv','denoise']],['🖼 Image',['passport','heic','imgc','imgrs','gif']],['🔁 Converters',['tconv','unit']],['🔍 SEO',['meta','slug','wc','sitemap','robots','schema']]];
 CATS.forEach(([h,ks])=>{const t=document.createElement('h3');t.textContent=h;const g=document.createElement('div');g.className='grid';
  ks.forEach(k=>{const a=T[k]||X[k]||E[k],b=document.createElement('button');b.className='card';b.innerHTML=`<b>${a.i}</b><span>${a.n}</span>`;b.onclick=()=>T[k]?open(k):X[k]?openX(k):openE(k);g.append(b)});home.append(t,g)});
 function open(k){cur=k;files=[];const t=T[k];$('#home').style.display='none';$('#tool').classList.add('on');
@@ -246,6 +247,98 @@ function vidCompress(){
     rec.ondataavailable=e=>{if(e.data.size)ch.push(e.data)};const done=new Promise(r=>rec.onstop=r);rec.start(1000);await v.play();
     await new Promise(r=>{const t=setInterval(()=>{x.drawImage(v,0,0,W,Hh);msg(`Compress ho raha hai\u2026 ${Math.round(v.currentTime/v.duration*100)}%`);if(v.ended||v.currentTime>=v.duration-.05){clearInterval(t);r()}},33)});
     v.pause();rec.stop();await done;const b=new Blob(ch,{type:'video/webm'});await save({name:'compressed.webm',blob:b});msg(`Size: ${(file.size/1048576).toFixed(1)} MB \u2192 ${(b.size/1048576).toFixed(1)} MB`)}catch(e){msg('Error: '+e.message)}s.disabled=false}})}
+
+/* ---------- Audio Noise Reducer (spectral gate, koi library nahi) ---------- */
+function nrFFT(re,im,inv){const n=re.length;
+ for(let i=1,j=0;i<n;i++){let bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;
+  if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+ for(let len=2;len<=n;len<<=1){const ang=2*Math.PI/len*(inv?-1:1),wr=Math.cos(ang),wi=Math.sin(ang);
+  for(let i=0;i<n;i+=len){let cwr=1,cwi=0;
+   for(let k=0;k<len/2;k++){const a=i+k,b=i+k+len/2,ur=re[a],ui=im[a],vr=re[b]*cwr-im[b]*cwi,vi=re[b]*cwi+im[b]*cwr;
+    re[a]=ur+vr;im[a]=ui+vi;re[b]=ur-vr;im[b]=ui-vi;const t=cwr*wr-cwi*wi;cwi=cwr*wi+cwi*wr;cwr=t}}}
+ if(inv)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n}}
+async function nrDenoise(chans,sr,str,onp){
+ const N=2048,H=512,NB=N/2+1,len=chans[0].length,pad=N;
+ const P={light:{a:1.0,f:0.30,hp:60},balanced:{a:1.8,f:0.15,hp:80},strong:{a:2.8,f:0.07,hp:100}}[str]||{a:1.8,f:0.15,hp:80};
+ const win=new Float32Array(N);for(let i=0;i<N;i++)win[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
+ const mix=new Float32Array(len);for(let c=0;c<chans.length;c++)for(let i=0;i<len;i++)mix[i]+=chans[c][i]/chans.length;
+ const ext=new Float32Array(len+2*pad);ext.set(mix,pad);
+ const nf=Math.floor((ext.length-N)/H)+1,re=new Float32Array(N),im=new Float32Array(N);
+ const en=new Float32Array(nf);
+ for(let fr=0;fr<nf;fr++){let s=0;const o=fr*H;for(let i=0;i<N;i++){const v=ext[o+i]*win[i];s+=v*v}en[fr]=s}
+ const sorted=Float32Array.from(en).sort(),K=Math.max(5,Math.floor(nf*0.25)),thr=sorted[Math.min(nf-1,K-1)];
+ const nz=new Float32Array(NB);let nq=0;
+ for(let fr=0;fr<nf;fr++){if(en[fr]>thr||nq>=K)continue;const o=fr*H;
+  for(let i=0;i<N;i++){re[i]=ext[o+i]*win[i];im[i]=0}
+  nrFFT(re,im,false);for(let b=0;b<NB;b++)nz[b]+=Math.hypot(re[b],im[b]);nq++;
+  if(fr%300===0&&onp)await onp(fr/nf*30)}
+ if(nq)for(let b=0;b<NB;b++)nz[b]=nz[b]/nq*1.25;
+ const sm=new Float32Array(NB);for(let b=0;b<NB;b++){const a=nz[Math.max(0,b-1)],c=nz[Math.min(NB-1,b+1)];sm[b]=(a+nz[b]*2+c)/4}
+ for(let b=0;b<NB;b++)nz[b]=sm[b];
+ const out=[];
+ for(let c=0;c<chans.length;c++){
+  const src=new Float32Array(len+2*pad);src.set(chans[c],pad);
+  const acc=new Float32Array(src.length),wsum=new Float32Array(src.length),pg=new Float32Array(NB).fill(1);
+  for(let fr=0;fr<nf;fr++){const o=fr*H;
+   for(let i=0;i<N;i++){re[i]=src[o+i]*win[i];im[i]=0}
+   nrFFT(re,im,false);
+   for(let b=0;b<NB;b++){const m2=re[b]*re[b]+im[b]*im[b],n2=nz[b]*nz[b]+1e-12;
+    let g=Math.sqrt(Math.max(1-P.a*n2/(m2+1e-12),P.f*P.f));
+    if(b*sr/N<P.hp)g*=0.35;
+    g=0.4*pg[b]+0.6*g;pg[b]=g;re[b]*=g;im[b]*=g;
+    if(b>0&&b<NB-1){re[N-b]=re[b];im[N-b]=-im[b]}}
+   nrFFT(re,im,true);
+   for(let i=0;i<N;i++){acc[o+i]+=re[i]*win[i];wsum[o+i]+=win[i]*win[i]}
+   if(fr%200===0&&onp)await onp(30+(c+fr/nf)/chans.length*65)}
+  const res=new Float32Array(len);
+  for(let i=0;i<len;i++)res[i]=wsum[i+pad]>1e-6?acc[i+pad]/wsum[i+pad]:0;
+  out.push(res)}
+ let peak=0;for(const o of out)for(let i=0;i<len;i+=7){const v=Math.abs(o[i]);if(v>peak)peak=v}
+ if(peak>0.99){const s=0.99/peak;for(const o of out)for(let i=0;i<len;i++)o[i]*=s}
+ if(onp)await onp(100);
+ return out}
+function noiseTool(){
+ $('#eb').innerHTML=`<div class="drop" id="d0">+ Audio file chuno (MP3, WAV, M4A, OGG)</div>
+ <div id="nw" style="display:none">
+ <div class="sub" id="ninfo"></div>
+ <label>Asli recording</label><audio id="na0" controls style="width:100%"></audio>
+ <label>Noise kam karne ki taqat</label>
+ <select id="nstr"><option value="light">Halki — sirf halki si hiss / shor</option><option value="balanced" selected>Darmiyani — pankha, AC, aam shor</option><option value="strong">Taiz — zyada shor (awaaz thodi patli ho sakti hai)</option></select>
+ <button class="pri" id="ngo" style="margin-top:14px">Noise Kam Karo</button>
+ <div id="nclean" style="display:none"><label>Saaf recording</label><audio id="na1" controls style="width:100%"></audio></div>
+ <div class="sub" style="margin-top:10px">Ye tool musalsal background noise (pankha, AC, hiss, halka traffic shor) kam karta hai. Achanak wale shor (taali, darwaza band hona) poori tarah nahi jate. File aapke browser mein hi rehti hai — kahin upload nahi hoti.</div>
+ </div>`;
+ let file=null,abuf=null,urls=[];
+ const kill=()=>{urls.forEach(u=>URL.revokeObjectURL(u));urls=[]};
+ $('#d0').onclick=()=>pick('audio/*,.m4a,.ogg,.opus',async f=>{
+  kill();file=f;abuf=null;$('#nclean').style.display='none';$('#esave').style.display='none';
+  msg('File parhi ja rahi hai…');
+  try{
+   const AC=window.AudioContext||window.webkitAudioContext;
+   if(!AC)throw new Error('noaudio');
+   const ctx=new AC();
+   abuf=await ctx.decodeAudioData(await buf(f));
+   ctx.close&&ctx.close();
+   const u=URL.createObjectURL(f);urls.push(u);$('#na0').src=u;
+   $('#ninfo').textContent=`${f.name} — ${abuf.duration.toFixed(1)} second, ${abuf.numberOfChannels===1?'Mono':'Stereo'}`;
+   $('#nw').style.display='';
+   msg('File tayyar hai. Taqat chuno aur "Noise Kam Karo" dabao.');
+  }catch(e){msg('Ye file is browser mein nahi khuli. Chrome browser mein try karein, ya pehle Audio Converter se isay MP3/WAV bana kar dobara chunein.')}});
+ $('#ngo').onclick=async()=>{
+  if(!abuf){msg('Pehle audio file chuno.');return}
+  const btn=$('#ngo');btn.disabled=true;$('#nclean').style.display='none';$('#esave').style.display='none';
+  try{
+   const chans=[];for(let c=0;c<abuf.numberOfChannels;c++)chans.push(abuf.getChannelData(c));
+   msg('Noise pehchana ja raha hai…');
+   const clean=await nrDenoise(chans,abuf.sampleRate,$('#nstr').value,async p=>{msg(`Saaf ho raha hai… ${Math.round(p)}%`)});
+   const to16=a=>Int16Array.from(a,x=>Math.max(-1,Math.min(1,x))*32767);
+   const blob=wavBlob(clean.map(to16),abuf.sampleRate);
+   const u=URL.createObjectURL(blob);urls.push(u);$('#na1').src=u;$('#nclean').style.display='';
+   const s=$('#esave');s.textContent='⬇ Saaf Audio Download Karo (WAV)';s.style.display='';
+   s.onclick=()=>save({name:(file.name.replace(/\.[^.]+$/,'')||'audio')+'-clean.wav',blob});
+   msg(`Ho gaya! Asli size ${(file.size/1048576).toFixed(2)} MB → saaf WAV ${(blob.size/1048576).toFixed(2)} MB. Upar dono sun kar farq check karein.`);
+  }catch(e){msg('Error: '+e.message)}
+  btn.disabled=false}}
 
 /* ---------- Scanner Pro (auto edge detect + perspective) ---------- */
 function scanPro(){
